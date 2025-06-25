@@ -23,9 +23,9 @@ A command-line tool for downloading browser extensions from multiple browser sto
 git clone https://github.com/hrbn/extdl.git
 cd extdl
 # For global installation
-npm install -g
+npm install -g .
 # or for local installation
-npm install
+npm install .
 ```
 
 ## Usage
