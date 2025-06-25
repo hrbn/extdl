@@ -6,7 +6,7 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "bin": {
-    "extdl": "./bin/extdl.js"
+    "extdl": "index.js"
   },
   "keywords": [],
   "author": "hrbn <hrbn@users.noreply.github.com>",
