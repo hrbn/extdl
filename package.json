@@ -1,6 +1,6 @@
 {
   "name": "extdl",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A command-line tool for downloading browser extensions. Supports Chrome, Firefox, Edge, Opera, and Thunderbird extensions.",
   "main": "index.js",
   "bin": {
