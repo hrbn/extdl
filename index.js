@@ -231,7 +231,10 @@ function parseArgs(argv) {
 
 if (require.main === module) {
   const parsed = parseArgs(process.argv.slice(2));
-  if (!parsed) return showHelp();
+  if (!parsed) {
+    showHelp();
+    process.exit(0);
+  }
   downloadExt(parsed.url, parsed.opts).catch((err) => {
     console.error('Error:', err.message);
     process.exit(1);
