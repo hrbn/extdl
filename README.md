@@ -4,12 +4,16 @@ A command-line tool for downloading browser extensions. Supports Chrome, Firefox
 
 ## Installation
 
-```bash
-# Install globally for command line usage
-npm install -g extdl
+For command-line usage, install globally:
 
-# or locally for module usage
-npm install extdl
+```bash
+npm install -g extdl
+```
+
+or run directly with `npx`:
+
+```bash
+npx extdl <url>
 ```
 
 ## Usage
