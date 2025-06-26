@@ -2,413 +2,240 @@
 
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
-const { URL } = require('url');
-const { execSync } = require('child_process');
+const axios = require('axios');
 
-// Configuration constants
-const BROWSER_STORES = {
+// --- Constants ---
+const BROWSERS = Object.freeze({
   CHROME: 'chrome',
-  EDGE: 'edge', 
+  EDGE: 'edge',
   OPERA: 'opera',
   FIREFOX: 'firefox',
   THUNDERBIRD: 'thunderbird'
-};
+});
 
 const FILE_EXTENSIONS = {
-  [BROWSER_STORES.CHROME]: { native: '.crx', zip: '.zip' },
-  [BROWSER_STORES.EDGE]: { native: '.crx', zip: '.zip' },
-  [BROWSER_STORES.OPERA]: { native: '.nex', zip: '.zip' },
-  [BROWSER_STORES.FIREFOX]: { native: '.xpi', zip: '.zip' },
-  [BROWSER_STORES.THUNDERBIRD]: { native: '.xpi', zip: '.zip' }
+  [BROWSERS.CHROME]: { native: '.crx', zip: '.zip' },
+  [BROWSERS.EDGE]: { native: '.crx', zip: '.zip' },
+  [BROWSERS.OPERA]: { native: '.nex', zip: '.zip' },
+  [BROWSERS.FIREFOX]: { native: '.xpi', zip: '.zip' },
+  [BROWSERS.THUNDERBIRD]: { native: '.xpi', zip: '.zip' }
 };
 
-const URL_PATTERNS = {
-  [BROWSER_STORES.CHROME]: /^https?:\/\/(?:chrome\.google\.com\/webstore|chromewebstore\.google\.com)\/.+?\/([a-z]{32})(?=[\/#?]|$)/,
-  [BROWSER_STORES.EDGE]: /^https?:\/\/microsoftedge\.microsoft\.com\/addons\/.+?\/([a-z]{32})(?=[\/#?]|$)/,
-  [BROWSER_STORES.OPERA]: /^https?:\/\/addons\.opera\.com\/.*?extensions\/(?:details|download)\/([^\/?#]+)/i,
-  [BROWSER_STORES.FIREFOX]: /^https?:\/\/((?:reviewers\.)?(?:addons\.mozilla\.org|addons(?:-dev)?\.allizom\.org))\/.*?(?:addon|review)\/([^"<>"'?#]+)/,
-  [BROWSER_STORES.THUNDERBIRD]: /^https?:\/\/((?:addons|addons-stage)\.thunderbird\.net)\/.*?\/addon\/([^/?#]+)/
+const PATTERNS = {
+  [BROWSERS.CHROME]: /^https?:\/\/(?:chrome\.google\.com\/webstore|chromewebstore\.google\.com)\/detail\/[^\/]+\/([a-z]{32})(?=[\/#!?]|$)/i,
+  [BROWSERS.EDGE]: /^https?:\/\/microsoftedge\.microsoft\.com\/addons\/detail\/[^\/]+\/([a-z]{32})(?=[\/#!?]|$)/i,
+  [BROWSERS.OPERA]: /^https?:\/\/addons\.opera\.com\/.*?\/(?:details|download)\/([^\/?#]+)/i,
+  [BROWSERS.FIREFOX]: /^https?:\/\/addons(?:\-dev)?\.mozilla\.org\/.*?\/(?:addon|review)\/([^\/?#]+)/i,
+  [BROWSERS.THUNDERBIRD]: /^https?:\/\/addons\.thunderbird\.net\/.*?\/addon\/([^\/?#]+)/i
 };
 
-const DOWNLOAD_URLS = {
-  [BROWSER_STORES.CHROME]: (extensionId, chromeVersion, architecture) => 
-    `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${chromeVersion}&acceptformat=crx2,crx3&x=id%3D${extensionId}%26uc&nacl_arch=${architecture}`,
-  [BROWSER_STORES.EDGE]: (extensionId) => 
-    `https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&x=id%3D${extensionId}%26installsource%3Dondemand%26uc`,
-  [BROWSER_STORES.OPERA]: (extensionId) => 
-    `https://addons.opera.com/extensions/download/${extensionId}/`
+const BUILDERS = {
+  [BROWSERS.CHROME]: (id, version, arch) => `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${version}` + `&acceptformat=crx2,crx3&x=id%3D${id}%26uc%26nacl_arch=${arch}`,
+
+  [BROWSERS.EDGE]: (id) => `https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect` + `&x=id%3D${id}%26installsource%3Dondemand%26uc`,
+
+  [BROWSERS.OPERA]: (id) => `https://addons.opera.com/extensions/download/${id}/`
 };
 
-const HTTP_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const FALLBACK_CHROME_VERSION = "120.0.6099.224";
+const HTTP_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' + '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const DEFAULT_VERSION = '120.0.6099.224';
 
+// Configure axios defaults
+axios.defaults.headers.common['User-Agent'] = HTTP_USER_AGENT;
+axios.defaults.timeout = 10000; // 10 seconds timeout
+
+// --- Helpers ---
 /**
- * Gets the installed Chrome version on the system
- * @returns {string} Chrome version or fallback version
+ * Fetches JSON data from a URL.
+ * @param {string} url - The URL to fetch JSON from.
+ * @returns {Promise<Object|null>} The parsed JSON data or null if the request fails.
  */
-function detectChromeVersion() {
+async function fetchJson(url) {
   try {
-    let chromeVersionOutput;
-    
-    if (process.platform === 'darwin') {
-      chromeVersionOutput = execSync('/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome --version', { shell: true }).toString();
-    } else if (process.platform === 'win32') {
-      chromeVersionOutput = execSync('reg query "HKLM\\Software\\Google\\Chrome\\BLBeacon" /v version', { encoding: 'utf8' });
-      const versionMatch = chromeVersionOutput.match(/version\s+REG_SZ\s+([\d\.]+)/i);
-      return versionMatch ? versionMatch[1] : FALLBACK_CHROME_VERSION;
-    } else {
-      chromeVersionOutput = execSync('google-chrome --version', { encoding: 'utf8' }).toString();
-    }
-    
-    const versionMatch = chromeVersionOutput.match(/[\d.]+/);
-    return versionMatch ? versionMatch[0] : FALLBACK_CHROME_VERSION;
+    const response = await axios.get(url);
+    return response.data;
   } catch (error) {
-    return FALLBACK_CHROME_VERSION;
+    return null;
   }
 }
 
 /**
- * Gets the system architecture for Chrome extensions
- * @returns {string} Architecture string
+ * Gets the current stable Chrome version for the platform.
+ * @returns {Promise<string>} The Chrome version string or default version if fetch fails.
  */
-function getSystemArchitecture() {
-  const architectureMap = {
-    'x64': 'x86-64',
-    'ia32': 'x86-32'
-  };
-  
-  return architectureMap[process.arch] || 'arm';
+async function getChromeVersion() {
+  const platform = { win32: 'Windows', darwin: 'Mac' }[process.platform] || 'Linux';
+  const data = await fetchJson(`https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=${platform}&num=1`);
+  return data?.[0]?.version || DEFAULT_VERSION;
 }
 
 /**
- * Gets platform ID for browser compatibility
- * @returns {number} Platform ID
+ * Gets the architecture string for the current system.
+ * @returns {string} The architecture string ('x86-64', 'x86-32', or 'arm').
  */
-function getPlatformIdentifier() {
-  const platformMap = {
-    'darwin': 3,  // Mac
-    'win32': 5,   // Windows
-    'android': 7  // Android (unlikely in Node.js)
-  };
-  
-  return platformMap[process.platform] || 2; // Linux (default)
+function getArch() {
+  return { x64: 'x86-64', ia32: 'x86-32' }[process.arch] || 'arm';
 }
 
 /**
- * Sanitizes filename by removing invalid characters
- * @param {string} filename - Original filename
- * @returns {string} Sanitized filename
+ * Converts text to a kebab-case slug.
+ * @param {string} text - The text to slugify.
+ * @returns {string} The slugified version of the text.
  */
-function sanitizeFilename(filename) {
-  return filename
-    .replace(/[&\/\\#,+()$~%.'":*?<>|{}\s\u0400-\u04FF]/g, "-")
-    .replace(/-*$/g, "")
-    .replace(/-+/g, "-");
+function slugify(text) {
+  return text
+    .replace(/[^\w\s-]/g, '') // remove special chars except whitespace and hyphens
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-') // replace whitespace with hyphens
 }
 
 /**
- * Extracts extension information from URL
- * @param {string} extensionUrl - Extension store URL
- * @returns {Object|null} Extension info with id, store, and optional domain
+ * Parses an extension URL to extract store type and extension ID.
+ * @param {string} url - The extension URL to parse.
+ * @returns {Object|null} An object with id, store, and url properties, or null if URL is invalid.
  */
-function parseExtensionUrl(extensionUrl) {
-  for (const [store, pattern] of Object.entries(URL_PATTERNS)) {
-    const match = pattern.exec(extensionUrl);
-    if (match) {
-      const result = { id: match[match.length - 1], store };
-      
-      // Add domain for Firefox/Thunderbird (needed for XPI parsing)
-      if ((store === BROWSER_STORES.FIREFOX || store === BROWSER_STORES.THUNDERBIRD) && match[1]) {
-        result.domain = match[1];
-      }
-      
-      return result;
-    }
+function parseUrl(url) {
+  for (const [store, regex] of Object.entries(PATTERNS)) {
+    const match = regex.exec(url);
+    if (match) return { id: match[1], store, url };
   }
-  
   return null;
 }
 
 /**
- * Downloads file from URL with redirect handling
- * @param {string} downloadUrl - URL to download from
- * @returns {Promise<Buffer>} Downloaded file buffer
+ * Ensures that the directory for a file path exists, creating it if necessary.
+ * @param {string} filePath - The file path whose directory should be ensured.
  */
-function downloadFileBuffer(downloadUrl) {
-  return new Promise((resolve, reject) => {
-    const urlObject = new URL(downloadUrl);
-    const requestOptions = {
-      hostname: urlObject.hostname,
-      port: urlObject.port || 443,
-      path: urlObject.pathname + urlObject.search,
-      method: 'GET',
-      headers: { 'User-Agent': HTTP_USER_AGENT }
-    };
+function ensureDir(filePath) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
 
-    const request = https.request(requestOptions, (response) => {
-      // Handle redirects
-      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        return downloadFileBuffer(response.headers.location).then(resolve).catch(reject);
-      }
-
-      if (response.statusCode !== 200) {
-        return reject(new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`));
-      }
-
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => resolve(Buffer.concat(chunks)));
+/**
+ * Downloads data from a URL and returns it as a Buffer.
+ * @param {string} url - The URL to download from.
+ * @returns {Promise<Buffer>} The downloaded data as a Buffer.
+ * @throws {Error} If the download fails or returns a non-200 status code.
+ */
+async function downloadBuffer(url) {
+  try {
+    const response = await axios.get(url, {
+      responseType: 'arraybuffer',
+      maxRedirects: 5,
+      validateStatus: (status) => status === 200
     });
-
-    request.on('error', reject);
-    request.end();
-  });
-}
-
-/**
- * Fetches XPI download URL from Firefox/Thunderbird addon page
- * @param {string} addonPageUrl - Addon page URL
- * @returns {Promise<string>} XPI download URL
- */
-function extractXpiDownloadUrl(addonPageUrl) {
-  return new Promise((resolve, reject) => {
-    downloadFileBuffer(addonPageUrl)
-      .then(buffer => {
-        const htmlContent = buffer.toString('utf8');
-        const xpiUrlMatches = htmlContent.match(/https?:\/\/[^"'\s]+\.xpi/gi);
-        
-        if (xpiUrlMatches && xpiUrlMatches.length > 0) {
-          resolve(xpiUrlMatches[0]);
-        } else {
-          reject(new Error('No XPI download URL found on the page'));
-        }
-      })
-      .catch(reject);
-  });
-}
-
-/**
- * Converts CRX file buffer to ZIP format by removing CRX headers
- * @param {Buffer} crxBuffer - CRX file buffer
- * @returns {Buffer} ZIP file buffer
- */
-function convertCrxToZip(crxBuffer) {
-  const buffer = new Uint8Array(crxBuffer);
-  let zipStartOffset;
-  
-  if (buffer[4] === 2) {
-    // CRX version 2
-    const headerSize = 16;
-    const publicKeyLength = buffer[8] + (buffer[9] << 8) + (buffer[10] << 16) + (buffer[11] << 24);
-    const signatureLength = buffer[12] + (buffer[13] << 8) + (buffer[14] << 16) + (buffer[15] << 24);
-    zipStartOffset = headerSize + publicKeyLength + signatureLength;
-  } else {
-    // CRX version 3
-    const publicKeyLength = buffer[8] + (buffer[9] << 8) + (buffer[10] << 16) + ((buffer[11] << 24) >>> 0);
-    zipStartOffset = 12 + publicKeyLength;
-  }
-
-  return crxBuffer.slice(zipStartOffset);
-}
-
-/**
- * Gets download URL for Chrome/Edge extensions
- * @param {Object} extensionInfo - Extension information
- * @param {string} chromeVersion - Chrome version
- * @param {string} architecture - System architecture
- * @returns {string} Download URL
- */
-function buildChromiumDownloadUrl(extensionInfo, chromeVersion, architecture) {
-  const urlBuilder = DOWNLOAD_URLS[extensionInfo.store];
-  return urlBuilder(extensionInfo.id, chromeVersion, architecture);
-}
-
-/**
- * Creates output directory if it doesn't exist
- * @param {string} outputPath - Full output file path
- */
-function ensureDirectoryExists(outputPath) {
-  const directory = path.dirname(outputPath);
-  if (!fs.existsSync(directory)) {
-    fs.mkdirSync(directory, { recursive: true });
-  }
-}
-
-/**
- * Main extension download function
- * @param {string} extensionUrl - Extension store URL
- * @param {Object} options - Download options
- */
-async function downloadExtension(extensionUrl, options = {}) {
-  const {
-    convertToZip = false,
-    outputDirectory = '.',
-    customFilename = null
-  } = options;
-
-  const extensionInfo = parseExtensionUrl(extensionUrl);
-  
-  if (!extensionInfo) {
-    throw new Error('Invalid extension URL. Please provide a valid extension store URL.');
-  }
-
-  const chromeVersion = detectChromeVersion();
-  const systemArchitecture = getSystemArchitecture();
-  
-  let filename = customFilename || extensionInfo.id;
-  const fileExtension = convertToZip 
-    ? FILE_EXTENSIONS[extensionInfo.store].zip 
-    : FILE_EXTENSIONS[extensionInfo.store].native;
-  
-  filename = sanitizeFilename(filename) + fileExtension;
-  const outputPath = path.join(outputDirectory, filename);
-
-  console.log(`Downloading ${extensionInfo.store.toUpperCase()} extension: ${extensionInfo.id}`);
-  console.log(`Output: ${outputPath}`);
-
-  try {
-    let downloadUrl;
-    let fileBuffer;
-
-    switch (extensionInfo.store) {
-      case BROWSER_STORES.CHROME:
-        downloadUrl = buildChromiumDownloadUrl(extensionInfo, chromeVersion, systemArchitecture);
-        fileBuffer = await downloadFileBuffer(downloadUrl);
-        break;
-
-      case BROWSER_STORES.EDGE:
-        downloadUrl = DOWNLOAD_URLS[BROWSER_STORES.EDGE](extensionInfo.id);
-        fileBuffer = await downloadFileBuffer(downloadUrl);
-        break;
-
-      case BROWSER_STORES.OPERA:
-        downloadUrl = DOWNLOAD_URLS[BROWSER_STORES.OPERA](extensionInfo.id);
-        fileBuffer = await downloadFileBuffer(downloadUrl);
-        break;
-
-      case BROWSER_STORES.FIREFOX:
-      case BROWSER_STORES.THUNDERBIRD:
-        console.log(`Fetching XPI download URL from ${extensionInfo.store.toUpperCase()} page...`);
-        downloadUrl = await extractXpiDownloadUrl(extensionUrl);
-        console.log(`Found XPI URL: ${downloadUrl}`);
-        fileBuffer = await downloadFileBuffer(downloadUrl);
-        break;
-
-      default:
-        throw new Error('Unsupported extension store.');
-    }
-
-    // Convert to ZIP if requested and applicable
-    if (convertToZip && (extensionInfo.store === BROWSER_STORES.CHROME || extensionInfo.store === BROWSER_STORES.EDGE)) {
-      fileBuffer = convertCrxToZip(fileBuffer);
-    }
-
-    // Ensure output directory exists and write file
-    ensureDirectoryExists(outputPath);
-    fs.writeFileSync(outputPath, fileBuffer);
-    
-    console.log(`✓ Successfully downloaded: ${outputPath}`);
-    return outputPath;
-
+    return Buffer.from(response.data);
   } catch (error) {
-    throw new Error(`Download failed: ${error.message}`);
-  }
-}
-
-/**
- * Displays help information
- */
-function displayHelp() {
-  console.log(`
-Extension Downloader - Download extensions from multiple browser stores
-
-Supported stores:
-  - Chrome Web Store (chrome.google.com/webstore, chromewebstore.google.com)
-  - Microsoft Edge Add-ons (microsoftedge.microsoft.com/addons)
-  - Opera Add-ons (addons.opera.com)
-  - Firefox Add-ons (addons.mozilla.org)
-  - Thunderbird Add-ons (addons.thunderbird.net)
-
-Usage:
-  extdl <extension-url> [options]
-
-Options:
-  -z, --zip               Convert to ZIP format (default: native format)
-  -o, --output <dir>      Output directory (default: current directory)
-  -n, --name <name>       Custom filename (without extension)
-  -h, --help              Show this help message
-
-Native formats:
-  - Chrome/Edge: CRX format
-  - Opera: NEX format
-  - Firefox/Thunderbird: XPI format
-
-Examples:
-  extdl "https://chrome.google.com/webstore/detail/extension-name/abcdefghijklmnopqrstuvwxyz123456"
-  extdl "https://addons.opera.com/extensions/details/extension-name" --zip
-  extdl "https://addons.mozilla.org/firefox/addon/extension-name/" --zip
-  extdl "https://addons.thunderbird.net/thunderbird/addon/extension-name/" -o downloads
-`);
-}
-
-/**
- * Parses command line arguments
- * @param {string[]} args - Command line arguments
- * @returns {Object} Parsed arguments
- */
-function parseCommandLineArguments(args) {
-  if (args.length === 0 || args.includes('-h') || args.includes('--help')) {
-    displayHelp();
-    process.exit(0);
-  }
-
-  const extensionUrl = args[0];
-  const options = {
-    convertToZip: false,
-    outputDirectory: '.',
-    customFilename: null
-  };
-
-  // Parse command line options
-  for (let i = 1; i < args.length; i++) {
-    const argument = args[i];
-    
-    if (argument === '-z' || argument === '--zip') {
-      options.convertToZip = true;
-    } else if ((argument === '-o' || argument === '--output') && i + 1 < args.length) {
-      options.outputDirectory = args[++i];
-    } else if ((argument === '-n' || argument === '--name') && i + 1 < args.length) {
-      options.customFilename = args[++i];
+    if (error.response) {
+      throw new Error(`HTTP ${error.response.status}`);
     }
+    throw error;
   }
-
-  return { extensionUrl, options };
 }
 
 /**
- * Main application entry point
+ * Extracts the XPI download URL from a Firefox/Thunderbird addon page.
+ * @param {string} pageUrl - The URL of the addon page.
+ * @returns {Promise<string>} The XPI download URL.
+ * @throws {Error} If the XPI URL cannot be found or extracted.
  */
-async function main() {
+async function extractXpi(pageUrl) {
   try {
-    const commandLineArgs = process.argv.slice(2);
-    const { extensionUrl, options } = parseCommandLineArguments(commandLineArgs);
-    
-    await downloadExtension(extensionUrl, options);
+    const response = await axios.get(pageUrl, { responseType: 'text' });
+    const html = response.data;
+    const match = html.match(/https?:\/\/[^"']+\.xpi/);
+    if (!match) throw new Error('XPI URL not found');
+    return match[0];
   } catch (error) {
-    console.error('Error:', error.message);
-    process.exit(1);
+    throw new Error('Failed to extract XPI URL');
   }
 }
 
-// Run if this file is executed directly
-if (require.main === module) {
-  main();
+/**
+ * Unpacks a CRX file by removing the header and returning the ZIP content.
+ * @param {Buffer} buffer - The CRX file buffer.
+ * @returns {Buffer} The ZIP content without the CRX header.
+ */
+function unpackCrx(buffer) {
+  const b = new Uint8Array(buffer);
+  const offset = b[4] === 2 ? 16 + (b[8] | (b[9] << 8) | (b[10] << 16) | (b[11] << 24)) + (b[12] | (b[13] << 8) | (b[14] << 16) | (b[15] << 24)) : 12 + (b[8] | (b[9] << 8) | (b[10] << 16) | ((b[11] << 24) >>> 0));
+  return buffer.slice(offset);
 }
 
-module.exports = { 
-  downloadExtension, 
-  parseExtensionUrl,
-  convertCrxToZip,
-  BROWSER_STORES
+// --- Store Handlers ---
+const HANDLERS = {
+  [BROWSERS.CHROME]: async ({ id }, version, arch) => downloadBuffer(BUILDERS[BROWSERS.CHROME](id, version, arch)),
+  [BROWSERS.EDGE]: async ({ id }) => downloadBuffer(BUILDERS[BROWSERS.EDGE](id)),
+  [BROWSERS.OPERA]: async ({ id }) => downloadBuffer(BUILDERS[BROWSERS.OPERA](id)),
+  [BROWSERS.FIREFOX]: async ({ url }) => downloadBuffer(await extractXpi(url)),
+  [BROWSERS.THUNDERBIRD]: async ({ url }) => downloadBuffer(await extractXpi(url))
 };
+
+/**
+ * Downloads a browser extension from the given URL.
+ * @param {string} extensionUrl - The URL of the extension.
+ * @param {Object} options - Options for downloading.
+ * @param {boolean} [options.zip=false] - Whether to convert to ZIP format.
+ * @param {string} [options.outDir='.'] - Output directory for the downloaded file.
+ * @param {string} [options.name=null] - Custom filename without extension.
+ * @returns {Promise<string>} - The path to the downloaded file.
+ * @throws {Error} - If the URL is invalid or download fails.
+ */
+async function downloadExt(extensionUrl, { zip = false, outDir = '.', name = null } = {}) {
+  const info = parseUrl(extensionUrl);
+  if (!info) throw new Error('Invalid extension URL');
+
+  const version = await getChromeVersion();
+  const arch = getArch();
+
+  let buffer = await HANDLERS[info.store](info, version, arch);
+  if (zip && [BROWSERS.CHROME, BROWSERS.EDGE].includes(info.store)) {
+    buffer = unpackCrx(buffer);
+  }
+
+  const filename = slugify(name || info.id) + (zip ? FILE_EXTENSIONS[info.store].zip : FILE_EXTENSIONS[info.store].native);
+  const filePath = path.join(outDir, filename);
+
+  ensureDir(filePath);
+  fs.writeFileSync(filePath, buffer);
+  console.log(`Saved: ${filePath}`);
+  return filePath;
+}
+
+// --- CLI ---
+/**
+ * Displays the help message for the CLI.
+ */
+function showHelp() {
+  console.log(`Usage: extdl <url> [--zip] [--output dir] [--name file]\nOptions:\n  -z, --zip      convert to zip\n  -o, --output   output directory\n  -n, --name     custom filename (without extension)\n  -h, --help     show this help\n`);
+}
+
+/**
+ * Parses command line arguments for the CLI.
+ * @param {string[]} argv - The command line arguments array.
+ * @returns {Object|null} Parsed arguments with url and options, or null if help should be shown.
+ */
+function parseArgs(argv) {
+  if (!argv.length || argv.includes('-h') || argv.includes('--help')) return null;
+  const opts = { zip: false, outDir: '.', name: null };
+  const [url, ...rest] = argv;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (['-z', '--zip'].includes(arg)) opts.zip = true;
+    if (['-o', '--output'].includes(arg)) opts.outDir = rest[++i];
+    if (['-n', '--name'].includes(arg)) opts.name = rest[++i];
+  }
+  return { url, opts };
+}
+
+if (require.main === module) {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (!parsed) return showHelp();
+  downloadExt(parsed.url, parsed.opts).catch((err) => {
+    console.error('Error:', err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { downloadExt, unpackCrx };
